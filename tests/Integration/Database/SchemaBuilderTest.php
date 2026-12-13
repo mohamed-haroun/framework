@@ -4,6 +4,7 @@ namespace Illuminate\Tests\Integration\Database;
 
 use Generator;
 use Illuminate\Database\Query\Expression;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -910,5 +911,39 @@ class SchemaBuilderTest extends DatabaseTestCase
 
         $this->assertTrue(Schema::hasForeignKeyForColumn('question_id', 'answers', 'questions'));
         $this->assertFalse(Schema::hasForeignKeyForColumn('body', 'answers', 'questions'));
+    }
+
+    #[RequiresDatabase('sqlite')]
+    public function testFailedRebuildRestoresForeignKeysAndLeavesNoTemporaryTable()
+    {
+        Schema::create('items', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('price')->nullable();
+        });
+
+        DB::table('items')->insert([['price' => 100], ['price' => null]]);
+
+        DB::statement('pragma foreign_keys = 1');
+
+        try {
+            Schema::table('items', function (Blueprint $table): void {
+                $table->integer('price')->nullable(false)->change();
+            });
+
+            $this->fail('The rebuild should have failed on the null value.');
+        } catch (QueryException) {
+            // The null value makes the insert into the temporary table fail.
+        }
+
+        $this->assertSame(1, (int) DB::selectOne('pragma foreign_keys')->foreign_keys);
+        $this->assertFalse(Schema::hasTable('__temp__items'));
+
+        DB::table('items')->whereNull('price')->update(['price' => 50]);
+
+        Schema::table('items', function (Blueprint $table): void {
+            $table->integer('price')->nullable(false)->change();
+        });
+
+        $this->assertSame(2, DB::table('items')->count());
     }
 }
