@@ -30,6 +30,64 @@ class SQLiteBuilder extends Builder
         return ! File::exists($name) || File::delete($name);
     }
 
+    /**
+     * Execute the blueprint to build / modify the table.
+     *
+     * @return void
+     */
+    protected function build(Blueprint $blueprint)
+    {
+        $statements = $blueprint->toSql();
+
+        if (! $this->rebuildsTable($blueprint)) {
+            foreach ($statements as $statement) {
+                $this->connection->statement($statement);
+            }
+
+            return;
+        }
+
+        $disable = $this->grammar->compileDisableForeignKeyConstraints();
+        $enable = $this->grammar->compileEnableForeignKeyConstraints();
+
+        $foreignKeysEnabled = in_array($disable, $statements, true);
+
+        // SQLite ignores the foreign keys pragma inside a transaction, so it is
+        // toggled around the rebuild rather than with the other statements. The
+        // rebuild itself runs in a transaction so that a failure cannot leave
+        // the temporary table behind or skip restoring the pragma.
+        $statements = array_values(array_filter(
+            $statements,
+            fn ($statement) => ! in_array($statement, [$disable, $enable], true)
+        ));
+
+        try {
+            if ($foreignKeysEnabled) {
+                $this->connection->statement($disable);
+            }
+
+            $this->connection->transaction(function () use ($statements) {
+                foreach ($statements as $statement) {
+                    $this->connection->statement($statement);
+                }
+            });
+        } finally {
+            if ($foreignKeysEnabled) {
+                $this->connection->statement($enable);
+            }
+        }
+    }
+
+    /**
+     * Determine if the blueprint rebuilds the table to apply its changes.
+     *
+     * @return bool
+     */
+    protected function rebuildsTable(Blueprint $blueprint)
+    {
+        return in_array('change', array_map(fn ($command) => $command->name, $blueprint->getCommands()), true);
+    }
+
     /** @inheritDoc */
     public function getTables($schema = null)
     {
